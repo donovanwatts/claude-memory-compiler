@@ -30,17 +30,27 @@ import json
 import logging
 import re
 import socket
+import subprocess
 import sys
 import time
 from datetime import datetime, timezone
 from pathlib import Path
 
+import httpx
+
 from config import (
     COMPILE_LOG,
     DAILY_DIR,
+    FLUSH_BACKEND,
+    FLUSH_DEEPSEEK_MODEL,
+    FLUSH_FALLBACK,
     FLUSH_LOG,
     FLUSH_MODEL,
+    FLUSH_OLLAMA_BASE_URL,
+    FLUSH_OLLAMA_MODEL,
+    FLUSH_OPENROUTER_BASE_URL,
     FLUSH_STATE_FILE,
+    OPENROUTER_KEY_OP_REF,
     STATE_FILE as COMPILE_STATE_FILE,
     ensure_state_dir,
     lean_sdk_options,
@@ -61,6 +71,7 @@ logging.basicConfig(
     format="%(asctime)s %(levelname)s %(message)s",
     datefmt="%Y-%m-%d %H:%M:%S",
 )
+logging.getLogger("httpx").setLevel(logging.WARNING)
 
 
 def load_flush_state() -> dict:
@@ -112,13 +123,12 @@ def append_to_daily_log(
 
 
 LIMIT_TEXT_RE = re.compile(r"hit your limit|usage limit|rate limit", re.I)
+THINK_BLOCK_RE = re.compile(r"^\s*<think>.*?</think>\s*", re.S)
+FLUSH_SYSTEM_PROMPT = "You are a terse note-taker. No tools. Plain text only."
 
 
-async def run_flush(context: str) -> str:
-    """Use Claude Agent SDK to extract important knowledge from conversation context."""
-    from claude_agent_sdk import AssistantMessage, RateLimitEvent, ResultMessage, TextBlock, query
-
-    prompt = f"""Review the conversation context below and respond with a concise summary
+def build_flush_prompt(context: str) -> str:
+    return f"""Review the conversation context below and respond with a concise summary
 of important items that should be preserved in the daily log.
 Do NOT use any tools — just return plain text.
 
@@ -150,20 +160,141 @@ respond with exactly: FLUSH_OK
 
 {context}"""
 
+
+def _strip_thinking(text: str) -> str:
+    return THINK_BLOCK_RE.sub("", text).strip()
+
+
+def _load_openrouter_key() -> str:
+    env_key = os.environ.get("OPENROUTER_API_KEY", "").strip()
+    if env_key:
+        return env_key
+    try:
+        # Cache-only read (`op-cache read` never invokes `op` or prompts Touch ID).
+        # Keep stdout/stderr separate so any stale-cache stderr notice never touches the key.
+        res = subprocess.run(
+            ["op-cache", "read", OPENROUTER_KEY_OP_REF],
+            capture_output=True,
+            text=True,
+            timeout=5,
+            check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return ""
+    return res.stdout.strip() if res.returncode == 0 else ""
+
+
+async def run_flush_ollama(prompt: str, *, client: httpx.AsyncClient | None = None) -> str:
+    """Summarize session context via local Ollama OpenAI-compatible API ($0, zero Max usage)."""
+    base_url = os.environ.get("WIKI_FLUSH_OLLAMA_BASE_URL", FLUSH_OLLAMA_BASE_URL).rstrip("/")
+    model = os.environ.get("WIKI_FLUSH_OLLAMA_MODEL", FLUSH_OLLAMA_MODEL).strip() or "qwen3:14b"
+    payload = {
+        "model": model,
+        "temperature": 0.2,
+        "reasoning_effort": "none",
+        "messages": [
+            {"role": "system", "content": FLUSH_SYSTEM_PROMPT},
+            {"role": "user", "content": prompt},
+        ],
+    }
+    t0 = time.perf_counter()
+    try:
+        if client is None:
+            async with httpx.AsyncClient(timeout=120.0) as http:
+                resp = await http.post(f"{base_url}/chat/completions", json=payload)
+        else:
+            resp = await client.post(f"{base_url}/chat/completions", json=payload, timeout=120.0)
+        if resp.status_code != 200:
+            return f"FLUSH_ERROR: Ollama HTTP {resp.status_code}: {resp.text[:200]}"
+        body = resp.json()
+        content = _strip_thinking(body["choices"][0]["message"]["content"] or "")
+        if not content:
+            return "FLUSH_ERROR: Ollama returned empty content"
+        usage = body.get("usage") or {}
+        ms = round((time.perf_counter() - t0) * 1000)
+        logging.info(
+            "Model ollama/%s cost=$0.0000 (local) ms=%s in=%s out=%s",
+            model,
+            ms,
+            usage.get("prompt_tokens"),
+            usage.get("completion_tokens"),
+        )
+        return content
+    except Exception as e:  # noqa: BLE001
+        logging.warning("Ollama flush error (%s): %s", model, e)
+        return f"FLUSH_ERROR: Ollama {type(e).__name__}: {e}"
+
+
+async def run_flush_deepseek(prompt: str, *, client: httpx.AsyncClient | None = None) -> str:
+    """Summarize session context via OpenRouter DeepSeek (~$0.0001/flush, zero Max usage)."""
+    key = _load_openrouter_key()
+    if not key:
+        return "FLUSH_ERROR: OpenRouter key unavailable in OPENROUTER_API_KEY or op-cache"
+    base_url = os.environ.get("WIKI_FLUSH_OPENROUTER_BASE_URL", FLUSH_OPENROUTER_BASE_URL).rstrip("/")
+    model = os.environ.get("WIKI_FLUSH_DEEPSEEK_MODEL", FLUSH_DEEPSEEK_MODEL).strip()
+    payload = {
+        "model": model,
+        "temperature": 0.2,
+        "reasoning": {"enabled": False},
+        "messages": [
+            {"role": "system", "content": FLUSH_SYSTEM_PROMPT},
+            {"role": "user", "content": prompt},
+        ],
+    }
+    headers = {"Authorization": f"Bearer {key}"}
+    t0 = time.perf_counter()
+    try:
+        if client is None:
+            async with httpx.AsyncClient(timeout=120.0) as http:
+                resp = await http.post(f"{base_url}/chat/completions", headers=headers, json=payload)
+        else:
+            resp = await client.post(
+                f"{base_url}/chat/completions", headers=headers, json=payload, timeout=120.0
+            )
+        if resp.status_code == 429:
+            return "FLUSH_PAUSED resets_at="
+        if resp.status_code != 200:
+            return f"FLUSH_ERROR: OpenRouter HTTP {resp.status_code}: {resp.text[:200]}"
+        body = resp.json()
+        content = _strip_thinking(body["choices"][0]["message"]["content"] or "")
+        if not content:
+            return "FLUSH_ERROR: OpenRouter returned empty content"
+        usage = body.get("usage") or {}
+        cost = float(usage.get("cost") or 0.0)
+        ms = round((time.perf_counter() - t0) * 1000)
+        logging.info(
+            "Model openrouter/%s cost=$%.6f ms=%s in=%s out=%s",
+            body.get("model") or model,
+            cost,
+            ms,
+            usage.get("prompt_tokens"),
+            usage.get("completion_tokens"),
+        )
+        return content
+    except Exception as e:  # noqa: BLE001
+        logging.error("OpenRouter flush error (%s): %s", model, e)
+        return f"FLUSH_ERROR: OpenRouter {type(e).__name__}: {e}"
+
+
+async def run_flush_claude(prompt: str) -> str:
+    """Use Claude Agent SDK (Claude Max login) to extract session summary."""
+    from claude_agent_sdk import AssistantMessage, RateLimitEvent, ResultMessage, TextBlock, query
+
     response = ""
     limit_hit = False
     resets_at = None
+    model = os.environ.get("WIKI_FLUSH_MODEL", FLUSH_MODEL)
 
     try:
         async for message in query(
             prompt=prompt,
             options=lean_sdk_options(
                 cwd=str(ROOT),
-                system_prompt="You are a terse note-taker. No tools. Plain text only.",
+                system_prompt=FLUSH_SYSTEM_PROMPT,
                 allowed_tools=[],
                 extra_args={"tools": ""},
                 max_turns=2,
-                model=FLUSH_MODEL,
+                model=model,
             ),
         ):
             if isinstance(message, AssistantMessage):
@@ -183,7 +314,7 @@ respond with exactly: FLUSH_OK
                 u = message.usage or {}
                 logging.info(
                     "Model %s cost=$%.4f (notional) ms=%s in=%s cache_create=%s cache_read=%s out=%s",
-                    FLUSH_MODEL, message.total_cost_usd or 0.0, message.duration_ms,
+                    model, message.total_cost_usd or 0.0, message.duration_ms,
                     u.get("input_tokens"), u.get("cache_creation_input_tokens"),
                     u.get("cache_read_input_tokens"), u.get("output_tokens"),
                 )
@@ -200,6 +331,29 @@ respond with exactly: FLUSH_OK
     if limit_hit:
         response = f"FLUSH_PAUSED resets_at={resets_at or ''}"
     return response
+
+
+async def run_flush(context: str) -> str:
+    """Route flush extraction to configured backend (`WIKI_FLUSH_BACKEND=ollama|deepseek|claude`)."""
+    prompt = build_flush_prompt(context)
+    backend = os.environ.get("WIKI_FLUSH_BACKEND", FLUSH_BACKEND).strip().lower() or "ollama"
+    fallback = os.environ.get("WIKI_FLUSH_FALLBACK", FLUSH_FALLBACK).strip().lower()
+
+    if backend == "claude":
+        return await run_flush_claude(prompt)
+    if backend == "deepseek":
+        return await run_flush_deepseek(prompt)
+    if backend != "ollama":
+        return f"FLUSH_ERROR: Unsupported WIKI_FLUSH_BACKEND={backend!r}"
+
+    result = await run_flush_ollama(prompt)
+    if "FLUSH_ERROR" in result and fallback not in {"", "none", "off", "0", "false", "ollama"}:
+        logging.warning("Ollama flush failed; falling back to %s (%s)", fallback, result)
+        if fallback == "deepseek":
+            return await run_flush_deepseek(prompt)
+        if fallback == "claude":
+            return await run_flush_claude(prompt)
+    return result
 
 
 

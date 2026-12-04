@@ -38,7 +38,6 @@ from pathlib import Path
 
 from config import (
     AGENTS_FILE,
-    COMPILE_MODEL,
     COMPILER_ACTOR,
     CONCEPTS_DIR,
     CONNECTIONS_DIR,
@@ -51,6 +50,7 @@ from config import (
     lean_sdk_options,
     now_iso,
     now_utc_iso,
+    resolve_compile_backend,
     today_iso,
     twice_rule_enabled,
 )
@@ -825,11 +825,14 @@ async def compile_daily_log(log_path: Path, state: dict, query_fn=None) -> float
     limit_hit = False
     resets_at = None
 
+    backend_name, active_model, cli_path = (
+        resolve_compile_backend() if query_fn is None else ("custom", "custom", None)
+    )
     if query_fn is None:
         from claude_agent_sdk import RateLimitEvent, ResultMessage, query
 
         active_query = query
-        options = lean_sdk_options(
+        sdk_kwargs = dict(
             cwd=str(VAULT_DIR),
             add_dirs=[str(KNOWLEDGE_DIR)],
             system_prompt=(
@@ -839,8 +842,11 @@ async def compile_daily_log(log_path: Path, state: dict, query_fn=None) -> float
             allowed_tools=["Read", "Write", "Edit", "Glob", "Grep"],
             permission_mode="acceptEdits",
             max_turns=40,
-            model=COMPILE_MODEL,
+            model=active_model,
         )
+        if cli_path:
+            sdk_kwargs["cli_path"] = cli_path
+        options = lean_sdk_options(**sdk_kwargs)
     else:
         RateLimitEvent = ()  # type: ignore[assignment]
         ResultMessage = ()  # type: ignore[assignment]
@@ -884,8 +890,9 @@ async def compile_daily_log(log_path: Path, state: dict, query_fn=None) -> float
     twice_result = enforce_twice_rule(pre_existing_concepts, log_path) if use_twice else None
     repaired = ensure_okf_frontmatter(started)
     fixed_headings = normalize_log_headings()
+    cost_label = "OpenRouter DeepSeek" if backend_name == "deepseek" else "notional, Max login"
     print(
-        f"  Cost: ${cost:.4f} (notional, Max login)  time: {elapsed:.0f}s  "
+        f"  Cost: ${cost:.4f} ({cost_label})  time: {elapsed:.0f}s  "
         f"in={usage.get('input_tokens', 0)} cache_create={usage.get('cache_creation_input_tokens', 0)} "
         f"cache_read={usage.get('cache_read_input_tokens', 0)} out={usage.get('output_tokens', 0)}"
     )
@@ -920,7 +927,8 @@ async def compile_daily_log(log_path: Path, state: dict, query_fn=None) -> float
         "compiled_at": now_iso(),
         "cost_usd": cost,
         "seconds": round(elapsed),
-        "model": COMPILE_MODEL,
+        "model": active_model,
+        "backend": backend_name,
     }
     state["total_cost"] = state.get("total_cost", 0.0) + cost
     save_state(state)
@@ -961,9 +969,11 @@ def main():
         print("Nothing to compile - all daily logs are up to date.")
         return
 
+    backend_name, active_model, _ = resolve_compile_backend()
     print(
         f"{'[DRY RUN] ' if args.dry_run else ''}{today_iso()} vault={VAULT_DIR} "
-        f"model={COMPILE_MODEL} twice_rule={'on' if twice_rule_enabled() else 'off'}"
+        f"backend={backend_name} model={active_model} "
+        f"twice_rule={'on' if twice_rule_enabled() else 'off'}"
     )
     print(f"Files to compile ({len(to_compile)}):")
     for f in to_compile:

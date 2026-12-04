@@ -69,12 +69,28 @@ def ensure_state_dir() -> Path:
 
 
 # ── Model routing ──────────────────────────────────────────────────────
-# Every model call goes through the Claude Agent SDK, which runs the Claude
-# Code CLI and authenticates with the interactive Claude Max login (Keychain
-# on macOS). No Anthropic API key is read or set anywhere in this repo.
-# Sonnet by default; nothing here is money-critical.
+# flush.py defaults to local Ollama (`qwen3:14b`, $0, zero Max usage) with
+# automatic fallback to OpenRouter DeepSeek (`WIKI_FLUSH_FALLBACK=deepseek`).
+# Set `WIKI_FLUSH_BACKEND=claude` to roll flush.py back to the Claude Max login.
+# compile.py defaults to `WIKI_COMPILE_BACKEND=claude` (Claude Agent SDK on Max)
+# and supports opt-in `WIKI_COMPILE_BACKEND=deepseek` via `claude-deepseek`.
+COMPILE_BACKEND = os.environ.get("WIKI_COMPILE_BACKEND", "claude").strip().lower()
 COMPILE_MODEL = os.environ.get("WIKI_COMPILE_MODEL", "claude-sonnet-5-5")
+DEEPSEEK_MODEL = os.environ.get(
+    "DEEPSEEK_LANE_MODEL", "deepseek/deepseek-v4.1-flash-1017"
+)
+FLUSH_BACKEND = os.environ.get("WIKI_FLUSH_BACKEND", "ollama").strip().lower()
+FLUSH_FALLBACK = os.environ.get("WIKI_FLUSH_FALLBACK", "deepseek").strip().lower()
 FLUSH_MODEL = os.environ.get("WIKI_FLUSH_MODEL", "claude-sonnet-5-5")
+FLUSH_OLLAMA_BASE_URL = os.environ.get(
+    "WIKI_FLUSH_OLLAMA_BASE_URL", "http://127.0.0.1:11434/v1"
+).rstrip("/")
+FLUSH_OLLAMA_MODEL = os.environ.get("WIKI_FLUSH_OLLAMA_MODEL", "qwen3:14b")
+FLUSH_OPENROUTER_BASE_URL = os.environ.get(
+    "WIKI_FLUSH_OPENROUTER_BASE_URL", "https://openrouter.ai/api/v1"
+).rstrip("/")
+FLUSH_DEEPSEEK_MODEL = os.environ.get("WIKI_FLUSH_DEEPSEEK_MODEL", DEEPSEEK_MODEL)
+OPENROUTER_KEY_OP_REF = "op://Dev/OpenRouter WattsLab - General/credential"
 COMPILER_ACTOR = "claude-memory-compiler/0.2"
 
 # ── Timezone ───────────────────────────────────────────────────────────
@@ -120,3 +136,37 @@ def lean_sdk_options(**overrides):
     )
     base.update(overrides)
     return ClaudeAgentOptions(**base)
+
+
+def resolve_compile_backend() -> tuple[str, str, str | None]:
+    """Return `(backend, model, cli_path)` for `compile.py`.
+
+    - `claude` (default): ambient Claude Max login, `COMPILE_MODEL`.
+    - `deepseek`: spawns `claude-deepseek` and forces a DeepSeek model slug
+      unless `WIKI_COMPILE_MODEL` explicitly overrides it (avoiding the
+      dotfiles#1885 trap where `claude-sonnet-5-5` bypasses
+      `ANTHROPIC_DEFAULT_SONNET_MODEL` and bills Sonnet on OpenRouter).
+    """
+    backend = os.environ.get("WIKI_COMPILE_BACKEND", COMPILE_BACKEND).strip().lower() or "claude"
+    if backend == "claude":
+        model = os.environ.get("WIKI_COMPILE_MODEL", COMPILE_MODEL)
+        return "claude", model, None
+    if backend == "deepseek":
+        cli_override = os.environ.get("WIKI_CLAUDE_DEEPSEEK_BIN", "").strip()
+        default_bin = Path.home() / ".local" / "bin" / "claude-deepseek"
+        cli_path = (
+            cli_override
+            or (str(default_bin) if default_bin.exists() else None)
+            or shutil.which("claude-deepseek")
+        )
+        if not cli_path:
+            raise RuntimeError("WIKI_COMPILE_BACKEND=deepseek requires claude-deepseek on disk")
+        explicit_model = os.environ.get("WIKI_COMPILE_MODEL", "").strip()
+        ds_default = os.environ.get("DEEPSEEK_LANE_MODEL", DEEPSEEK_MODEL).strip()
+        model = (
+            explicit_model
+            if explicit_model and not explicit_model.startswith("claude-")
+            else ds_default
+        )
+        return "deepseek", model, cli_path
+    raise ValueError(f"Unsupported WIKI_COMPILE_BACKEND={backend!r}; expected 'claude' or 'deepseek'")
