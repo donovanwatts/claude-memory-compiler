@@ -72,9 +72,10 @@ def ensure_state_dir() -> Path:
 # flush.py defaults to local Ollama (`qwen3:14b`, $0, zero Max usage) with
 # automatic fallback to OpenRouter DeepSeek (`WIKI_FLUSH_FALLBACK=deepseek`).
 # Set `WIKI_FLUSH_BACKEND=claude` to roll flush.py back to the Claude Max login.
-# compile.py defaults to `WIKI_COMPILE_BACKEND=claude` (Claude Agent SDK on Max)
-# and supports opt-in `WIKI_COMPILE_BACKEND=deepseek` via `claude-deepseek`.
-COMPILE_BACKEND = os.environ.get("WIKI_COMPILE_BACKEND", "claude").strip().lower()
+# compile.py defaults to `WIKI_COMPILE_BACKEND=deepseek` via `claude-deepseek`
+# (OpenRouter DeepSeek, zero Claude Max burn). Set `WIKI_COMPILE_BACKEND=claude`
+# to roll compile.py back to the Claude Max login.
+COMPILE_BACKEND = os.environ.get("WIKI_COMPILE_BACKEND", "deepseek").strip().lower()
 COMPILE_MODEL = os.environ.get("WIKI_COMPILE_MODEL", "claude-sonnet-5-5")
 DEEPSEEK_MODEL = os.environ.get(
     "DEEPSEEK_LANE_MODEL", "deepseek/deepseek-v4.1-flash-1017"
@@ -141,13 +142,14 @@ def lean_sdk_options(**overrides):
 def resolve_compile_backend() -> tuple[str, str, str | None]:
     """Return `(backend, model, cli_path)` for `compile.py`.
 
-    - `claude` (default): ambient Claude Max login, `COMPILE_MODEL`.
-    - `deepseek`: spawns `claude-deepseek` and forces a DeepSeek model slug
-      unless `WIKI_COMPILE_MODEL` explicitly overrides it (avoiding the
-      dotfiles#1885 trap where `claude-sonnet-5-5` bypasses
+    - `deepseek` (default): spawns `claude-deepseek` and forces a DeepSeek
+      model slug unless `WIKI_COMPILE_MODEL` explicitly overrides it (avoiding
+      the dotfiles#1885 trap where `claude-sonnet-5-5` bypasses
       `ANTHROPIC_DEFAULT_SONNET_MODEL` and bills Sonnet on OpenRouter).
+    - `claude` (rollback via `WIKI_COMPILE_BACKEND=claude`): ambient Claude
+      Max login, `COMPILE_MODEL`.
     """
-    backend = os.environ.get("WIKI_COMPILE_BACKEND", COMPILE_BACKEND).strip().lower() or "claude"
+    backend = os.environ.get("WIKI_COMPILE_BACKEND", COMPILE_BACKEND).strip().lower() or "deepseek"
     if backend == "claude":
         model = os.environ.get("WIKI_COMPILE_MODEL", COMPILE_MODEL)
         return "claude", model, None

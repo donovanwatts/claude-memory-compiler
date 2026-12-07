@@ -137,13 +137,16 @@ def test_deepseek_flush_posts_to_openrouter_and_maps_429_to_paused(tmp_path, mon
 def test_compile_backend_resolution_prevents_openrouter_sonnet_billing_trap(tmp_path, monkeypatch):
     monkeypatch.delenv("WIKI_COMPILE_BACKEND", raising=False)
     monkeypatch.delenv("WIKI_COMPILE_MODEL", raising=False)
-    config, _ = load_modules(tmp_path, monkeypatch)
-    assert config.resolve_compile_backend() == ("claude", "claude-sonnet-5-5", None)
-
     fake_bin = tmp_path / "claude-deepseek"
     fake_bin.write_text("#!/bin/sh\n", encoding="utf-8")
-    monkeypatch.setenv("WIKI_COMPILE_BACKEND", "deepseek")
     monkeypatch.setenv("WIKI_CLAUDE_DEEPSEEK_BIN", str(fake_bin))
+    config, _ = load_modules(tmp_path, monkeypatch)
+    assert config.resolve_compile_backend() == (
+        "deepseek",
+        "deepseek/deepseek-v4.1-flash-1017",
+        str(fake_bin),
+    )
+
     # Even if WIKI_COMPILE_MODEL=claude-sonnet-5-5 is present, deepseek backend must not pass it.
     monkeypatch.setenv("WIKI_COMPILE_MODEL", "claude-sonnet-5-5")
     assert config.resolve_compile_backend() == (
@@ -151,6 +154,10 @@ def test_compile_backend_resolution_prevents_openrouter_sonnet_billing_trap(tmp_
         "deepseek/deepseek-v4.1-flash-1017",
         str(fake_bin),
     )
+
+    # Explicit rollback to Claude Max login still works.
+    monkeypatch.setenv("WIKI_COMPILE_BACKEND", "claude")
+    assert config.resolve_compile_backend() == ("claude", "claude-sonnet-5-5", None)
 
     monkeypatch.setenv("WIKI_COMPILE_BACKEND", "bogus")
     with pytest.raises(ValueError, match="Unsupported WIKI_COMPILE_BACKEND"):
