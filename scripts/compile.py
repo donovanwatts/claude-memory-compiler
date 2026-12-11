@@ -45,6 +45,7 @@ from config import (
     KNOWLEDGE_DIR,
     LOG_FILE,
     OKF_REINDEX,
+    OPENROUTER_KEY_OP_REF,
     VAULT_DIR,
     WAITING_LIST_FILE,
     lean_sdk_options,
@@ -846,6 +847,12 @@ async def compile_daily_log(log_path: Path, state: dict, query_fn=None) -> float
         )
         if cli_path:
             sdk_kwargs["cli_path"] = cli_path
+        if backend_name == "deepseek":
+            sdk_kwargs["env"] = {
+                "CLAUDE_DEEPSEEK_KEY_REF": os.environ.get(
+                    "CLAUDE_DEEPSEEK_KEY_REF", OPENROUTER_KEY_OP_REF
+                )
+            }
         options = lean_sdk_options(**sdk_kwargs)
     else:
         RateLimitEvent = ()  # type: ignore[assignment]

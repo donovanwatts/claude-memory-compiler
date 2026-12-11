@@ -162,3 +162,30 @@ def test_compile_backend_resolution_prevents_openrouter_sonnet_billing_trap(tmp_
     monkeypatch.setenv("WIKI_COMPILE_BACKEND", "bogus")
     with pytest.raises(ValueError, match="Unsupported WIKI_COMPILE_BACKEND"):
         config.resolve_compile_backend()
+
+
+def test_openrouter_key_ref_points_to_wiki_cost_center(tmp_path, monkeypatch):
+    monkeypatch.delenv("OPENROUTER_API_KEY", raising=False)
+    config, flush = load_modules(tmp_path, monkeypatch)
+    assert config.OPENROUTER_KEY_OP_REF == "op://Dev/OpenRouter WattsLab - Wiki/credential"
+
+    seen_cmd = []
+
+    class FakeResult:
+        returncode = 0
+        stdout = "fake-wiki-or-key\n"
+        stderr = ""
+
+    def fake_run(cmd, **kwargs):
+        seen_cmd.append(cmd)
+        return FakeResult()
+
+    monkeypatch.setattr(flush.subprocess, "run", fake_run)
+    assert flush._load_openrouter_key() == "fake-wiki-or-key"
+    assert seen_cmd == [["op-cache", "read", "op://Dev/OpenRouter WattsLab - Wiki/credential"]]
+
+    opts = config.lean_sdk_options(env={"CLAUDE_DEEPSEEK_KEY_REF": config.OPENROUTER_KEY_OP_REF})
+    assert opts.env == {
+        "CLAUDE_INVOKED_BY": "memory_flush",
+        "CLAUDE_DEEPSEEK_KEY_REF": "op://Dev/OpenRouter WattsLab - Wiki/credential",
+    }

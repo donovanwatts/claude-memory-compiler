@@ -91,7 +91,7 @@ FLUSH_OPENROUTER_BASE_URL = os.environ.get(
     "WIKI_FLUSH_OPENROUTER_BASE_URL", "https://openrouter.ai/api/v1"
 ).rstrip("/")
 FLUSH_DEEPSEEK_MODEL = os.environ.get("WIKI_FLUSH_DEEPSEEK_MODEL", DEEPSEEK_MODEL)
-OPENROUTER_KEY_OP_REF = "op://Dev/OpenRouter WattsLab - General/credential"
+OPENROUTER_KEY_OP_REF = "op://Dev/OpenRouter WattsLab - Wiki/credential"
 COMPILER_ACTOR = "claude-memory-compiler/0.2"
 
 # ── Timezone ───────────────────────────────────────────────────────────
@@ -129,11 +129,13 @@ def lean_sdk_options(**overrides):
         "no-session-persistence": None,
     }
     extra_args.update(overrides.pop("extra_args", {}))
+    env = {"CLAUDE_INVOKED_BY": "memory_flush"}
+    env.update(overrides.pop("env", {}))
     base = dict(
         setting_sources=[],
         mcp_servers={},
         extra_args=extra_args,
-        env={"CLAUDE_INVOKED_BY": "memory_flush"},
+        env=env,
     )
     base.update(overrides)
     return ClaudeAgentOptions(**base)
