@@ -78,7 +78,7 @@ def ensure_state_dir() -> Path:
 COMPILE_BACKEND = os.environ.get("WIKI_COMPILE_BACKEND", "deepseek").strip().lower()
 COMPILE_MODEL = os.environ.get("WIKI_COMPILE_MODEL", "claude-sonnet-5-5")
 DEEPSEEK_MODEL = os.environ.get(
-    "DEEPSEEK_LANE_MODEL", "deepseek/deepseek-v4.1-flash-1017"
+    "DEEPSEEK_LANE_MODEL", "deepseek/deepseek-v4.1-flash-1214"
 )
 FLUSH_BACKEND = os.environ.get("WIKI_FLUSH_BACKEND", "ollama").strip().lower()
 FLUSH_FALLBACK = os.environ.get("WIKI_FLUSH_FALLBACK", "deepseek").strip().lower()
