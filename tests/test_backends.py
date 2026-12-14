@@ -109,11 +109,11 @@ def test_deepseek_flush_posts_to_openrouter_and_maps_429_to_paused(tmp_path, mon
     def ok_handler(request: httpx.Request) -> httpx.Response:
         assert request.headers["Authorization"] == "Bearer test-or-key"
         body = json.loads(request.content)
-        assert body["model"] == "deepseek/deepseek-v4.1-flash-1017"
+        assert body["model"] == "deepseek/deepseek-v4.1-flash-1214"
         return httpx.Response(
             200,
             json={
-                "model": "deepseek/deepseek-v4.1-flash-1017",
+                "model": "deepseek/deepseek-v4.1-flash-1214",
                 "choices": [{"message": {"content": "FLUSH_OK"}}],
                 "usage": {"cost": 0.00009, "prompt_tokens": 100, "completion_tokens": 4},
             },
@@ -143,7 +143,7 @@ def test_compile_backend_resolution_prevents_openrouter_sonnet_billing_trap(tmp_
     config, _ = load_modules(tmp_path, monkeypatch)
     assert config.resolve_compile_backend() == (
         "deepseek",
-        "deepseek/deepseek-v4.1-flash-1017",
+        "deepseek/deepseek-v4.1-flash-1214",
         str(fake_bin),
     )
 
@@ -151,7 +151,7 @@ def test_compile_backend_resolution_prevents_openrouter_sonnet_billing_trap(tmp_
     monkeypatch.setenv("WIKI_COMPILE_MODEL", "claude-sonnet-5-5")
     assert config.resolve_compile_backend() == (
         "deepseek",
-        "deepseek/deepseek-v4.1-flash-1017",
+        "deepseek/deepseek-v4.1-flash-1214",
         str(fake_bin),
     )
 
